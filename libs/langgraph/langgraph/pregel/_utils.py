@@ -71,6 +71,22 @@ def find_subgraph_pregel(candidate: Runnable) -> PregelProtocol | None:
                     nl.__self__ if hasattr(nl, "__self__") else nl
                     for nl in get_function_nonlocals(c.afunc)
                 )
+            # For ToolNode, also inspect individual tool functions — the
+            # ToolNode._func class method's nonlocals are module globals,
+            # not the user's tool closures, so sub-graphs invoked inside
+            # tool functions are invisible to the BFS above.
+            if hasattr(c, "_tools_by_name"):
+                for tool in c._tools_by_name.values():
+                    if hasattr(tool, "func") and tool.func is not None:
+                        candidates.extend(
+                            nl.__self__ if hasattr(nl, "__self__") else nl
+                            for nl in get_function_nonlocals(tool.func)
+                        )
+                    if hasattr(tool, "coroutine") and tool.coroutine is not None:
+                        candidates.extend(
+                            nl.__self__ if hasattr(nl, "__self__") else nl
+                            for nl in get_function_nonlocals(tool.coroutine)
+                        )
 
     return None
 
@@ -146,6 +162,14 @@ def get_function_nonlocals(func: Callable) -> list[Any]:
     Returns:
         List[Any]: The nonlocal variables accessed by the function.
     """
+    # Fast path: use __closure__ / __code__.co_freevars directly.
+    # This is far more reliable than AST-based inspection, which fails
+    # for wrapped/decorated functions where getsource() can't locate
+    # the original source file.
+    closure = func.__closure__
+    freevars = func.__code__.co_freevars
+    if closure and freevars:
+        return [cell.cell_contents for cell in closure if cell.cell_contents is not None]
     try:
         code = inspect.getsource(func)
         tree = ast.parse(textwrap.dedent(code))
